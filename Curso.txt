@@ -99,3 +99,35 @@ QA Tradicional                    Performance Engineering
 ¿Pasa el test?                    ¿Cuántos usuarios aguanta?
 Pass/Fail                         Latencia, throughput, error rate
 Un usuario                        1000 usuarios en paralelo
+
+
+Throughput (RPS): cuántas peticiones por segundo aguanta el sistema. 
+Latencia p95: el tiempo que tardan el 95% de las peticiones más rápidas.
+ TTFT (Time To First Token): cuánto tarda el LLM en empezar a responder. 
+ TPOT (Time Per Output Token): cuánto tarda cada token generado. 
+ Error rate: porcentaje de peticiones que fallan."
+
+
+ # Instala k6 con Homebrew (macOS)
+brew install k6
+# Verifica la instalación
+k6 version
+
+
+Métricas Tradicionales           Métricas Específicas de IA
+─────────────────────            ──────────────────────────
+• Latencia p50/p95/p99           • TTFT (Time To First Token)
+• Throughput (RPS)               • TPOT (Time Per Output Token)
+• Error Rate                     • Tokens por segundo (TPS)
+• Concurrent Users               • Costo por consulta
+                                 • Degradación bajo carga
+
+
+
+Métrica              SLA Típico      SLA Estricto
+────────             ──────────      ────────────
+TTFT                 < 2 seg         < 800 ms
+TPOT                 < 100 ms        < 50 ms
+Latencia p95 (API)   < 5 seg         < 2 seg
+Error rate           < 1%            < 0.1%
+Throughput           > 50 RPS        > 200 RPS
