@@ -1,3 +1,4 @@
+Modulos/
 node_modules/
 .env
 dist/
@@ -7,3 +8,7 @@ allure-results/
 allure-report/
 *.log
 .DS_Store
+tests/jmeter/*.csv
+tests/jmeter/html-report/
+allure-results/
+allure-report/
