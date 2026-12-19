@@ -20,7 +20,7 @@ const ownerIds = new SharedArray('owner IDs', function () {
 export const options = {
   stages: [
     { duration: '20s', target: 5 },  // Calentamiento: 5 VUs
-    { duration: '40s', target: 50 },  // Carga normal: 15 VUs
+    { duration: '40s', target: 15 },  // Carga normal: 15 VUs
     { duration: '20s', target: 5 },   // Enfriamiento: bajamos a 5 VUs
   ],
     thresholds: {
