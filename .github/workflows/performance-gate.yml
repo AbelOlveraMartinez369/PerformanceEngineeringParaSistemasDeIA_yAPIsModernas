@@ -1,0 +1,120 @@
+name: Performance Gate
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  performance-test:
+    name: Performance Testing
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v4
+      
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      
+      - name: Instalar dependencias
+        run: npm ci
+      
+      - name: Instalar k6
+        run: |
+          curl -s https://packagecloud.io/install/repositories/grafana/stable/script.deb.sh | sudo bash
+          sudo apt-get install k6
+      
+      - name: Levantar entorno con Docker Compose
+        run: docker compose up -d
+      
+      - name: Esperar a que PetClinic esté listo
+        run: |
+          timeout 60 bash -c 'until curl -s http://localhost:9966/petclinic/api/owners > /dev/null; do sleep 2; done'
+          echo "✅ PetClinic API está lista"
+      
+      - name: Exportar API Key de DeepSeek
+        run: echo "DEEPSEEK_API_KEY=${{ secrets.DEEPSEEK_API_KEY }}" >> $GITHUB_ENV
+      
+      - name: Ejecutar prueba de carga con k6
+        run: |
+          mkdir -p reports
+          k6 run --out json=reports/k6-results.json tests/k6/petclinic-advanced.js || true
+      
+      - name: Ejecutar Quality Gate
+        id: quality-gate
+        run: npm run quality-gate:performance
+        continue-on-error: true
+      
+      - name: Generar reporte de resultados
+        if: always()
+        run: |
+          cat > reports/performance-summary.md << 'REPORT'
+          # 📊 Reporte de Performance
+          
+          **Fecha:** $(date)
+          **Commit:** ${{ github.sha }}
+          **PR:** #${{ github.event.number }}
+          
+          ## Resultados de k6
+          $(cat reports/k6-results.json | jq -r '.metrics | to_entries[] | select(.key | test("http_req_duration|http_req_failed|http_reqs")) | "- \(.key): \(.value.values.avg // .value.values.rate) \(.value.values.unit // "")"')
+          
+          ## Evaluación contra SLAs
+          $(npm run quality-gate:performance 2>&1 | grep -E "(✅|❌|PAS|FALL)" || echo "Ver logs completos")
+          
+          ## Artefactos
+          - [Resultados completos de k6](reports/k6-results.json)
+          REPORT
+      
+      - name: Comentar resultados en el PR
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const qualityGatePassed = '${{ steps.quality-gate.outcome }}' === 'success';
+            
+            let body = '## 📊 Performance Gate Results\n\n';
+            body += qualityGatePassed 
+              ? '### ✅ PASA: El rendimiento cumple con los SLAs\n\n'
+              : '### ❌ FALLA: El rendimiento no cumple con los SLAs\n\n';
+            
+            body += '**Métricas evaluadas:**\n';
+            body += '- Latencia p95: < 2000ms\n';
+            body += '- Error rate: < 1%\n';
+            body += '- Throughput: > 5 RPS\n\n';
+            
+            body += `[Ver ejecución completa](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})\n`;
+            
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: body,
+            });
+      
+      - name: Subir resultados como artefacto
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-results
+          path: reports/
+          retention-days: 15
+      
+      - name: Bloquear si el Quality Gate falló
+        if: steps.quality-gate.outcome == 'failure'
+        run: |
+          echo "❌ El Performance Gate no se cumplió. Merge bloqueado."
+          exit 1
+      
+      - name: Apagar entorno
+        if: always()
+        run: docker compose down -v
