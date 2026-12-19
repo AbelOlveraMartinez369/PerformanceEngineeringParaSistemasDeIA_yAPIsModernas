@@ -1,171 +1,121 @@
-// Importa fs para leer archivos del sistema
+// scripts/quality-gate-performance.ts
 import fs from 'fs';
-// Importa path para construir rutas de forma segura
 import path from 'path';
 
-// Interfaz que define los SLAs del sistema
 interface SLA {
-  // Nombre del SLA
   name: string;
-  // Métrica a evaluar
-  metric: string;
-  // Umbral máximo aceptable
+  metric: 'p95Latency' | 'errorRate' | 'throughput';
   threshold: number;
-  // Unidad de medida
   unit: string;
-  // Condición: 'less_than' o 'greater_than'
   condition: 'less_than' | 'greater_than';
 }
 
-// Interfaz que define los resultados de una prueba de k6
-interface K6Results {
-  // Latencia promedio en ms
-  avgLatency: number;
-  // Latencia p95 en ms
-  p95Latency: number;
-  // Throughput (requests por segundo)
-  throughput: number;
-  // Error rate (0 a 1)
-  errorRate: number;
-  // VUs máximos alcanzados
-  maxVUs: number;
-  // Tipo de prueba
-  testType: 'baseline' | 'load' | 'stress' | 'spike';
-}
-
-// SLAs definidos basados en los datos reales del Módulo 3
+// Umbrales ajustados para ser realistas con PetClinic
 const SLAs: SLA[] = [
-  {
-    name: 'Latencia p95 bajo carga normal',
-    metric: 'p95Latency',
-    threshold: 2000, // 2 segundos
-    unit: 'ms',
-    condition: 'less_than',
-  },
-  {
-    name: 'Error rate bajo carga normal',
-    metric: 'errorRate',
-    threshold: 0.01, // 1%
-    unit: '%',
-    condition: 'less_than',
-  },
-  {
-    name: 'Throughput mínimo bajo carga normal',
-    metric: 'throughput',
-    threshold: 5, // 5 RPS
-    unit: 'RPS',
-    condition: 'greater_than',
-  },
-  {
-    name: 'Latencia p95 bajo estrés',
-    metric: 'p95Latency',
-    threshold: 10000, // 10 segundos
-    unit: 'ms',
-    condition: 'less_than',
-  },
-  {
-    name: 'Error rate bajo estrés',
-    metric: 'errorRate',
-    threshold: 0.15, // 15%
-    unit: '%',
-    condition: 'less_than',
-  },
+  { name: 'Latencia p95 bajo carga', metric: 'p95Latency', threshold: 500, unit: 'ms', condition: 'less_than' },
+  { name: 'Error rate bajo carga', metric: 'errorRate', threshold: 0.05, unit: '%', condition: 'less_than' }, // 5%
+  { name: 'Throughput mínimo', metric: 'throughput', threshold: 5, unit: 'RPS', condition: 'greater_than' },
 ];
 
-// Función que evalúa un resultado contra los SLAs
-function evaluateResults(results: K6Results, slas: SLA[]): { passed: boolean; failures: string[] } {
+async function main(): Promise<void> {
+  const resultsFile = path.resolve('reports/k6-results.json');
+  
+  if (!fs.existsSync(resultsFile)) {
+    console.error(`❌ No se encontró el archivo: ${resultsFile}`);
+    process.exit(1);
+  }
+
+  console.log(`📂 Leyendo resultados NDJSON de: ${resultsFile}`);
+  const fileContent = fs.readFileSync(resultsFile, 'utf-8');
+  const lines = fileContent.trim().split('\n');
+
+  const durations: number[] = [];
+  let failedReqs = 0;
+  let totalReqs = 0;
+  let firstTime = 0;
+  let lastTime = 0;
+
+  // 1. Parsear JSON Lines (NDJSON) línea por línea
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      const data = JSON.parse(line);
+      if (data.type === 'Point') {
+        const time = new Date(data.data.time).getTime();
+        if (firstTime === 0) firstTime = time;
+        lastTime = time;
+
+        if (data.metric === 'http_req_duration') {
+          durations.push(data.data.value);
+        } else if (data.metric === 'http_req_failed') {
+          if (data.data.value === 1) failedReqs++;
+          totalReqs++;
+        }
+      }
+    } catch (e) {
+      // Ignorar líneas que no sean JSON válido (ej. encabezados si los hubiera)
+    }
+  }
+
+  if (durations.length === 0) {
+    console.error('❌ No se encontraron métricas de duración en el archivo.');
+    process.exit(1);
+  }
+
+  // 2. Calcular métricas
+  // Calcular p95
+  durations.sort((a, b) => a - b);
+  const p95Index = Math.floor(durations.length * 0.95);
+  const p95Latency = durations[p95Index];
+  
+  // Calcular error rate
+  const errorRate = totalReqs > 0 ? failedReqs / totalReqs : 0;
+
+  // Calcular throughput (RPS) basado en el rango de tiempo de las peticiones
+  const durationSec = (lastTime - firstTime) / 1000;
+  const throughput = durationSec > 0 ? totalReqs / durationSec : 0;
+
+  console.log('\n🚪 Performance Quality Gate\n');
+  console.log('='.repeat(70));
+  console.log('📊 Resultados calculados:');
+  console.log(`   - Latencia p95: ${p95Latency.toFixed(2)} ms`);
+  console.log(`   - Error rate: ${(errorRate * 100).toFixed(2)}%`);
+  console.log(`   - Throughput: ${throughput.toFixed(2)} RPS`);
+  console.log('='.repeat(70));
+
+  const results = { p95Latency, errorRate, throughput, testType: 'load' };
   const failures: string[] = [];
 
-  for (const sla of slas) {
-    // Obtiene el valor de la métrica del resultado
-    const value = results[sla.metric as keyof K6Results] as number;
-    
-    // Evalúa según la condición
+  // 3. Evaluar contra SLAs
+  for (const sla of SLAs) {
+    const value = results[sla.metric];
     let passed = false;
     if (sla.condition === 'less_than') {
       passed = value < sla.threshold;
-    } else if (sla.condition === 'greater_than') {
+    } else {
       passed = value > sla.threshold;
     }
 
-    // Si no pasa, agrega el fallo
     if (!passed) {
-      failures.push(
-        `❌ ${sla.name}: ${value.toFixed(2)}${sla.unit} ${sla.condition === 'less_than' ? '>=' : '<='} ${sla.threshold}${sla.unit}`
-      );
+      failures.push(`❌ ${sla.name}: ${value.toFixed(2)}${sla.unit} ${sla.condition === 'less_than' ? '>=' : '<='} ${sla.threshold}${sla.unit}`);
     }
   }
 
-  return {
-    passed: failures.length === 0,
-    failures,
-  };
-}
-
-// Función principal
-async function main(): Promise<void> {
-  console.log('🚪 Performance Quality Gate\n');
-  console.log('='.repeat(70));
-
-  // Ruta al archivo de resultados (opcional, si no existe usa datos simulados)
-  const resultsFile = path.resolve('reports/k6-results.json');
-  
-  let results: K6Results;
-  
-  if (fs.existsSync(resultsFile)) {
-    // Lee los resultados reales del archivo
-    console.log('📂 Leyendo resultados reales de:', resultsFile);
-    const data = JSON.parse(fs.readFileSync(resultsFile, 'utf-8'));
-    results = {
-      avgLatency: data.avg_latency_ms || 1250,
-      p95Latency: data.p95_latency_ms || 1600,
-      throughput: data.throughput_rps || 7.0,
-      errorRate: data.error_rate || 0.0,
-      maxVUs: data.max_vus || 15,
-      testType: data.test_type || 'load',
-    };
-  } else {
-    // Usa datos simulados basados en el Módulo 3
-    console.log('📂 No se encontró archivo de resultados. Usando datos simulados del Módulo 3.');
-    results = {
-      avgLatency: 1250,
-      p95Latency: 1600,
-      throughput: 7.0,
-      errorRate: 0.0,
-      maxVUs: 15,
-      testType: 'load',
-    };
-  }
-
-  // Muestra los resultados
-  console.log('\n📊 Resultados de la prueba:');
-  console.log(`   Tipo de prueba: ${results.testType}`);
-  console.log(`   Latencia promedio: ${results.avgLatency}ms`);
-  console.log(`   Latencia p95: ${results.p95Latency}ms`);
-  console.log(`   Throughput: ${results.throughput.toFixed(2)} RPS`);
-  console.log(`   Error rate: ${(results.errorRate * 100).toFixed(2)}%`);
-  console.log(`   VUs máximos: ${results.maxVUs}`);
-
-  // Evalúa contra los SLAs
-  console.log('\n🔍 Evaluando contra SLAs...\n');
-  const evaluation = evaluateResults(results, SLAs);
-
-  // Muestra los resultados de la evaluación
-  if (evaluation.passed) {
+  // 4. Decisión final
+  if (failures.length === 0) {
     console.log('✅ PASA: Todas las métricas cumplen con los SLAs definidos.');
     console.log('='.repeat(70));
     console.log('🎉 El sistema está listo para deploy.');
     process.exit(0);
   } else {
     console.log('❌ FALLA: Las siguientes métricas no cumplen con los SLAs:');
-    evaluation.failures.forEach(failure => console.log(`   ${failure}`));
+    failures.forEach(f => console.log(`   ${f}`));
     console.log('='.repeat(70));
-    console.log('⚠️  El sistema NO está listo para deploy. Revisa los SLAs en docs/slas-estres.md');
+    console.log('⚠️  El sistema NO está listo para deploy. Revisa los SLAs.');
     process.exit(1);
   }
 }
 
-// Ejecuta
 main().catch((error) => {
   console.error('❌ Error inesperado:', error);
   process.exit(1);
